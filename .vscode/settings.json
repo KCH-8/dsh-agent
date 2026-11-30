@@ -13,6 +13,8 @@
   "files.encoding": "utf8",
   "files.eol": "\n",
   "files.exclude": {
+    // .venv 里几千个文件，展开后整个资源管理器没法看，折叠起来眼不见为净
+    "**/.venv": true,
     "**/__pycache__": true,
     "**/.pytest_cache": true
   },
