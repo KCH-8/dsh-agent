@@ -137,14 +137,15 @@ code dsh-agent        # 或在 VS Code 里「打开文件夹」
 
 打开后会发生三件事：
 
-1. **终端自动启动**，面板里已经在跑 `python -m dsh --mock`，光标停在 `你 ›` 上，直接输入问题即可（如「BeautifulSoup 怎么选中 class 含 foo 的 div」）。它不调模型，但 `web_search` / `web_fetch` 是**真的联网抓取**。
+1. **终端自动启动**，面板里已经在跑 `run.cmd`，光标停在 `你 ›` 上，直接输入问题即可（如「Python 的 requests 库最新版本是多少」）。它会先看 `.env`：填了 `DSH_API_KEY` 就连 DeepSeek 正常问答，没填就自动降级成 mock（不调模型，但 `web_search` / `web_fetch` 仍然**真实联网抓取**）。
 2. 左下角解释器已指向 `.venv`，终端环境设了 `PYTHONUTF8=1`，Windows 下不会出现 rich 画框错位或中文乱码。
 3. 想跑别的模式：`Ctrl+Shift+P` → `Tasks: Run Task`，可选
 
 | 任务 | 作用 |
 | --- | --- |
-| `dsh: 交互模式（离线 mock）` | 无 Key 演示，打开文件夹时自动运行 |
-| `dsh: 交互模式（真实模型）` | 读 `.env` 里的 `DSH_API_KEY`，调用 DeepSeek |
+| `dsh: 交互模式（自动判断后端）` | 有 Key 连模型，没 Key 走 mock；打开文件夹时自动运行 |
+| `dsh: 交互模式（真实模型）` | 强制读 `.env` 里的 `DSH_API_KEY`，调用 DeepSeek |
+| `dsh: 交互模式（离线 mock，不花 token）` | 强制离线，适合反复演示工具链路 |
 | `dsh: 跑测试` | `pytest -v`（`Ctrl+Shift+B` 也可） |
 | `dsh: 打印工具 Schema` | 导出工具定义，写报告用 |
 
