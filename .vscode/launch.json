@@ -1,0 +1,34 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // F5 直接进交互模式，可在 agent.run_turn / tools 里打断点看工具调用闭环
+      "name": "dsh: 交互模式（mock）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "dsh",
+      "args": ["--mock"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "dsh: 一次性问答（mock）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "dsh",
+      "args": ["--mock", "${input:prompt}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ],
+  "inputs": [
+    {
+      "id": "prompt",
+      "type": "promptString",
+      "description": "要问 dsh 的问题",
+      "default": "BeautifulSoup 如何选中 class 含 foo 的 div"
+    }
+  ]
+}

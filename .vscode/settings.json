@@ -1,0 +1,29 @@
+{
+  // 让 VS Code 直接认出项目自带的虚拟环境，不用手动 activate
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+
+  // Windows 终端默认是 GBK，不强制 UTF-8 的话 rich 画框和中文会乱码
+  "terminal.integrated.env.windows": {
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8"
+  },
+
+  "files.encoding": "utf8",
+  "files.eol": "\n",
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.pytest_cache": true
+  },
+  "search.exclude": {
+    "**/.venv": true
+  },
+
+  // 用仓库里的 .editorconfig 风格：4 空格、行宽 100
+  "[python]": {
+    "editor.tabSize": 4,
+    "editor.rulers": [100],
+    "editor.formatOnSave": false
+  }
+}
