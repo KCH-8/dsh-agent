@@ -180,3 +180,32 @@ def test_reset_keeps_system_prompt():
     agent.reset()
     assert len(agent.messages) == 1
     assert agent.messages[0]["role"] == "system"
+
+
+def test_events_carry_step_limit_and_turn_usage():
+    """终端要显示「第 1/4 步」和「本轮 xxx tokens」，所以事件里必须带这两个字段。"""
+    events: list[dict] = []
+    agent, _ = _agent(
+        [
+            AssistantTurn(
+                tool_calls=[ToolCall("c1", "web_search", {"text": "x"})],
+                usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            ),
+            AssistantTurn(
+                content="好了",
+                usage={"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340},
+            ),
+        ],
+        max_steps=4,
+        events=events,
+    )
+
+    agent.run_turn("查一下")
+
+    thinking = [e for e in events if e["type"] == "thinking" and e["phase"] == "start"]
+    assert thinking[0]["limit"] == 4
+
+    final = [e for e in events if e["type"] == "final"][0]
+    # 本轮增量 = 两次调用之和，不是累计值
+    assert final["turn_usage"]["total_tokens"] == 460
+    assert agent.usage_total["total_tokens"] == 460

@@ -114,9 +114,10 @@ class Agent:
 
         repeated: dict[tuple[str, str], int] = {}
         max_steps = max(1, self.settings.max_steps)
+        usage_before = dict(self.usage_total)
 
         for step in range(1, max_steps + 1):
-            self.emit("thinking", phase="start", step=step)
+            self.emit("thinking", phase="start", step=step, limit=max_steps)
             try:
                 turn = self.provider.chat(self.messages, self.registry.schemas())
             finally:
@@ -129,7 +130,12 @@ class Agent:
                 answer = turn.content or "（模型没有返回内容，请重试或换个问法）"
                 self.messages.append({"role": "assistant", "content": answer})
                 self._compact()
-                self.emit("final", text=answer, steps=step)
+                self.emit(
+                    "final",
+                    text=answer,
+                    steps=step,
+                    turn_usage=_usage_delta(self.usage_total, usage_before),
+                )
                 return answer
 
             self.messages.append(self._assistant_message(turn))
@@ -186,7 +192,12 @@ class Agent:
         answer = turn.content or f"已达到 {max_steps} 步工具调用上限，且模型没有给出收尾回答。"
         self.messages.append({"role": "assistant", "content": answer})
         self._compact()
-        self.emit("final", text=answer, steps=max_steps)
+        self.emit(
+            "final",
+            text=answer,
+            steps=max_steps,
+            turn_usage=_usage_delta(self.usage_total, usage_before),
+        )
         return answer
 
     # ---------- 内部工具 ----------
@@ -233,6 +244,7 @@ class Agent:
             "turns": self.turns,
             "messages": len(self.messages),
             "history_chars": self.history_chars,
+            "budget": HISTORY_CHAR_BUDGET,
             "usage": dict(self.usage_total),
             "tools": self.registry.names(),
         }
@@ -243,3 +255,8 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n\n…（工具输出过长，已截断，原始 {len(text)} 字符）"
+
+
+def _usage_delta(after: dict[str, int], before: dict[str, int]) -> dict[str, int]:
+    """本轮消耗 = 累计用量之差，用于回答末尾那行小结。"""
+    return {key: max(0, after.get(key, 0) - before.get(key, 0)) for key in after}

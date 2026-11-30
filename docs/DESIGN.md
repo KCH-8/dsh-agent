@@ -81,14 +81,14 @@
 
 | type | 触发时机 | 主要字段 |
 | --- | --- | --- |
-| `thinking` | 每次请求模型前后 | `phase=start/end`, `step` |
+| `thinking` | 每次请求模型前后 | `phase=start/end`, `step`, `limit`（步数上限，UI 用来显示 `2/8`） |
 | `tool_call` | 决定调用某工具 | `name`, `args`, `step` |
 | `tool_result` | 工具返回 | `name`, `ok`, `content`, `meta` |
 | `tool_blocked` | 重复调用被拦 | `name`, `args` |
 | `assistant_note` | 模型「边说边调」 | `text` |
 | `step_limit` | 步数用尽 | `limit` |
 | `compacted` | 上下文裁剪 | `dropped` |
-| `final` | 本轮回答 | `text`, `steps` |
+| `final` | 本轮回答 | `text`, `steps`, `turn_usage`（本轮 prompt/completion/total 增量，mock 后端为空） |
 | `reset` | `/reset` | — |
 
 UI 订阅这个流即可，不需要理解 agent 内部状态。
@@ -206,15 +206,52 @@ run_turn(user_text):
 | `test_web_search.py` | 四通道解析、uddg 还原、跟踪参数剥离、广告过滤、去重、验证页识别、来源站点标注 | 11 |
 | `test_web_fetch.py` | 正文抽取与噪音清除、相对链接补全、内网地址拒绝、段落边界截断、跳转壳页识别与跟随 | 17 |
 | `test_tools_base.py` | schema 形状、必填缺失、未知工具、字符串数字转型、异常封装、重名 | 7 |
-| `test_agent.py` | 循环与消息序列、步数上限、重复拦截、错误回灌、中断回滚、reset | 7 |
+| `test_agent.py` | 循环与消息序列、步数上限、重复拦截、错误回灌、中断回滚、reset、事件携带 limit / 本轮 token 增量 | 8 |
+| `test_console.py` | 窄终端（60 列）下任何一行都不超过宽度、步骤框与耗时取舍、失败原因回显、本轮小结、横幅降级、进度条 | 10 |
 | `test_llm.py` | tool_calls 解析、畸形参数兜底、reasoning 隔离、URL 拼接、Key 脱敏 | 8 |
-| **合计** | 全部离线，不联网不花 token | **50** |
+| **合计** | 全部离线，不联网不花 token | **61** |
 
 不 mock 网络的部分：`search()` 的通道降级逻辑只测参数校验与错误分支，真实抓取靠手工实测（见下节）。
 
 ---
 
-## 9. 实测记录
+## 9. 渲染层
+
+`console.py` 是唯一碰终端的文件，输入是事件字典，输出是屏幕字符。三条硬约束：
+
+1. **宽度安全**：所有可能变长的内容（URL、query、报错原因）都先构造 `Text` 再 `truncate`，
+   按 rich 的 cell 宽度计算——中文占 2 列，用 `len()` 截断会把右边顶出屏幕。
+   `tests/test_console.py` 用 60 列的控制台把整套事件跑一遍，断言每一行 `cell_len ≤ 60`。
+2. **信息密度**：每步给出「工具名 + 参数 + 结果规模 + 耗时」。这三个数决定下一步该不该换策略；
+   失败时**无条件**展开前 6 行原因，不需要用户加 `--verbose`。
+3. **可替换**：渲染层只读事件字典，绝不反向调用 agent。换成 Web UI 时新增一个 sink，
+   `agent.py` 一行不改。
+
+事件到视觉的映射：
+
+| 事件 | 视觉 |
+| --- | --- |
+| `thinking(start)` | TTY 下显示转圈 `思考中 · 第 2/8 步`；非 TTY（管道/日志）不输出，避免控制字符污染 |
+| `tool_call` | 打开 `╭ 步骤 n` 框，`▸ 工具名` + 参数行 |
+| `tool_result` | `✓ / ✗` + 结果规模 + 引擎 + 工具耗时；失败时展开原因预览 |
+| `tool_blocked` / `step_limit` / `compacted` | 统一用 `▲` 警告，说明触发了哪条兜底 |
+| `final` | `回答 ───` 分隔线 + Markdown + 本轮小结（步数 / 工具次数 / 耗时 / token） |
+
+两个数据从哪来：
+
+- **耗时**由渲染层自己用 `perf_counter()` 量（提问→首步、单次工具、整轮），agent 不掺和，
+  换 UI 时各自的计时口径互不影响。
+- **本轮 token** 只能由 agent 提供：它在 `final` 事件里带 `turn_usage`（累计量之差），
+  因为只有它知道每次 `chat()` 的 usage。mock 后端没有 usage，小结里就不显示，
+  而不是显示一个没有意义的 `0 tokens`。
+
+排版上刻意只画**左边框**：整框在 80 列终端会被长 URL 撑断，左边框 + 缩进既能表达层级，
+又不随内容宽度抖动。参数按「`url` / `query` 优先，其余按字母序」排序，否则模型每次返回的
+JSON 键序不同，同一个工具的输出会忽上忽下，截图前后对不齐。
+
+---
+
+## 10. 实测记录
 
 环境：Windows 11 / Python 3.13 / 家用宽带直连（无代理，无 Cookie），2026-11-30。
 
@@ -231,7 +268,7 @@ run_turn(user_text):
 - 网易号文章 1055 字符，正文完整，分享条/二维码块被清除；
 - 菜鸟教程 1151 字符，标题层级与代码块保留，相对链接被补成绝对地址。
 
-### 9.1 搜狗结果链接是「跳转壳页」（实测踩到的坑）
+### 10.1 搜狗结果链接是「跳转壳页」（实测踩到的坑）
 
 第一次用 mock 模式跑完整链路时，`web_fetch` 对搜狗的第一条结果直接报「没抽到正文」。抓下来看，
 
@@ -259,7 +296,7 @@ GET https://www.sogou.com/link?url=hedJjaC291OB0PrGj...
 
 ---
 
-## 10. 演进方向（按性价比排序）
+## 11. 演进方向（按性价比排序）
 
 1. **流式输出**：`stream=true` 解析 SSE，逐 token 上屏；`Agent` 只需把 `chat` 换成生成器。
 2. **工具并行**：同一 assistant 消息里的多个 tool_calls 用线程池执行，注意同域限速要串行化。

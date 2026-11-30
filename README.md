@@ -3,7 +3,7 @@
 > 一个跑在命令行里的**最小形态 Agent**：单进程、单循环、两个爬虫工具。
 > 用来看清「模型 → 调工具 → 读观测 → 再决定」这条闭环到底是怎么转起来的。
 
-[![tests](https://img.shields.io/badge/tests-50%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+[![tests](https://img.shields.io/badge/tests-61%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
 
 仓库：<https://github.com/KCH-8/dsh-agent>
 
@@ -29,6 +29,7 @@
 - [功能](#功能)
 - [快速开始](#快速开始)
 - [三种用法](#三种用法)
+- [终端长什么样](#终端长什么样)
 - [在 VS Code 里跑](#在-vs-code-里跑)
 - [项目结构](#项目结构)
 - [它是怎么跑起来的](#它是怎么跑起来的)
@@ -51,7 +52,8 @@
 | `web_fetch` | 抓单页并抽正文：去导航/广告/脚本，保留标题层级、列表、表格、代码块；SSRF 防护 + 字节/字符双截断 |
 | 离线演示 | `--mock` 用固定策略驱动工具，没有 Key、没有网络模型也能完整演示链路 |
 | 可切换后端 | 任何 OpenAI 兼容端点（DeepSeek 官方 / 通义 / 自建网关），改 `.env` 三行即可 |
-| 可观测 | 每一步工具调用、参数、返回大小都以事件形式打到终端，方便截图写报告 |
+| 可观测 | 每一步工具调用、参数、返回大小、耗时都以事件形式打到终端，方便截图写报告 |
+| 可视化终端 | 步骤缩进框 + 状态图标 + 实时计时 + 本轮 token 小结；`/status` 有上下文占用进度条 |
 
 ---
 
@@ -127,6 +129,51 @@ python -m dsh --mock "爬虫怎么控制请求频率"
 
 ---
 
+## 终端长什么样
+
+一次带工具调用的完整对话（下面是真实输出，只是把 URL 截短了）：
+
+```
+┌─────────────── dsh · DeepSeek Shell  v0.1.0 ────────────────┐
+│  ██████╗  ███████╗ ██╗  ██╗                                 │
+│  ██╔══██╗ ██╔════╝ ██║  ██║   后端  deepseek                │
+│  ██║  ██║ ███████╗ ███████║   模型  deepseek-chat           │
+│  ██║  ██║ ╚════██║ ██╔══██║   Key   sk-bd0...44c5           │
+│  ██████╔╝ ███████║ ██║  ██║   工具  web_search · web_fetch  │
+│  ╚═════╝  ╚══════╝ ╚═╝  ╚═╝                                 │
+└─────────────────────────────────────────────────────────────┘
+你 › BeautifulSoup 怎么选中 class 含 foo 的 div
+  ╭ 步骤 1
+  │ ▸ web_search
+  │   query="BeautifulSoup 怎么选中 class 含 foo 的 div"
+  │   max_results="5"
+  │ ✓ 5 条结果 · 引擎 sogou · 870ms
+  ╰
+  ╭ 步骤 2
+  │ ▸ web_fetch
+  │   url="https://www.sogou.com/link?url=hedJjaC291OB0PrGj_c3…"
+  │   max_chars="4000"
+  │ ✓ 13,602 字符 · 已截断 · 3.4s
+  ╰ 本步 4.1s
+
+回答 ────────────────────────────────────────────────────────────
+（模型的 Markdown 回答，标题、列表、代码块都保留）
+
+  2 步 · 2 次工具 · 5.4s · 1,204 tokens
+```
+
+几个刻意的设计：
+
+- **只画左边框**。整框在 80 列终端里会被长 URL 撑断，左边框 + 缩进既能表示层级，又不会随着内容宽度变化。
+- **按显示宽度截断，不是按字符数**。中文在终端里占 2 列，用 `len()` 截断会把右边顶出屏幕；渲染层统一走 `Text.truncate`（rich 的 cell 宽度计算），并有单测把「任何一行都不超过终端宽度」钉死。
+- **`✓` / `✗` 与耗时**。抓取失败（521、超时、没抽到正文）在这里一眼能看出来，配合 `--verbose` 还能展开返回内容的前几行。
+- **`╰` 行只在有信息时写**。一步只调一次工具且模型几乎没思考时，本步耗时等于工具耗时，重复一遍是噪音，直接留空；一旦思考超过 0.5 秒或一步调了多个工具，才补 `本步 4.1s（含模型思考 1.2s）`。
+- **回答末尾一行小结**：几步、几次工具、总耗时、本轮 token。写报告时可以直接引用「这一问答花了 5.4 秒、1204 tokens」。
+- **`/status` 的进度条**：上下文占用 `█████░░░░░ 42,000 / 100,000 字符 42%`，接近 85% 会变黄、变红，提示该 `/reset` 了。
+- **窄终端自动降级**：宽度小于 72 列时，横幅的 logo 和参数从并排改成上下排列。
+
+---
+
 ## 在 VS Code 里跑
 
 仓库自带 `.vscode/` 配置，clone 下来就能用，不用手动配解释器、不用手动 activate：
@@ -173,7 +220,7 @@ dsh-agent/
 │       ├── net.py         # HTTP 公共层：UA 轮换、同域限速、退避重试、编码解码
 │       ├── web_search.py  # 四个搜索引擎的抓取 + 解析 + 降级
 │       └── web_fetch.py   # 正文抽取、噪音清理、SSRF 防护、截断
-├── tests/                 # 50 个离线测试 + 6 个真实页面 fixture
+├── tests/                 # 61 个离线测试 + 6 个真实页面 fixture
 ├── docs/DESIGN.md         # 设计文档：协议、时序、失败策略、实测数据
 └── .env.example
 ```
@@ -275,7 +322,7 @@ assistant   "先给结论：..."                    ← 不再要工具，本轮
 ## 测试
 
 ```bash
-pytest -q          # 50 passed
+pytest -q          # 61 passed
 ```
 
 全部离线，不联网、不花 token：
@@ -333,7 +380,7 @@ CI 见 `.github/workflows/ci.yml`（push 时自动跑 pytest）。
 | 正文抽取算法 | `dsh/tools/web_fetch.py` → `html_to_text` / `_pick_content_root` |
 | 安全考虑 | `web_fetch._assert_public_url`（SSRF）、`Tool._coerce`（参数校验） |
 | 错误处理 | 工具异常一律转成文本观测，不炸循环；模型 API 错误分级提示（401/402/429/5xx） |
-| 可测试性 | `tests/`，50 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
+| 可测试性 | `tests/`，61 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
 | 实测数据 | 本文「实测：搜索引擎通道怎么选」+ `docs/DESIGN.md` |
 
 更细的协议与时序说明见 [`docs/DESIGN.md`](docs/DESIGN.md)。
