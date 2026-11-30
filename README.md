@@ -3,7 +3,9 @@
 > 一个跑在命令行里的**最小形态 Agent**：单进程、单循环、两个爬虫工具。
 > 用来看清「模型 → 调工具 → 读观测 → 再决定」这条闭环到底是怎么转起来的。
 
-[![tests](https://img.shields.io/badge/tests-41%20passed-brightgreen)]() [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+[![tests](https://img.shields.io/badge/tests-41%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+
+仓库：<https://github.com/KCH-8/dsh-agent>
 
 `dsh` 不带框架、不带插件系统、不带记忆库。全部逻辑就是 `dsh/agent.py` 里的一个 `for` 循环，
 配两个手写的爬虫工具：`web_search`（自己抓搜索结果页解析）和 `web_fetch`（抓正文并清洗）。
@@ -57,7 +59,7 @@
 要求：Python 3.10+（开发环境 3.13），能访问外网。
 
 ```bash
-git clone <your-repo-url> dsh-agent && cd dsh-agent
+git clone https://github.com/KCH-8/dsh-agent.git && cd dsh-agent
 
 python -m venv .venv
 # Windows
@@ -69,6 +71,9 @@ pip install -r requirements.txt
 cp .env.example .env      # 填入 DSH_API_KEY=sk-...
 python -m dsh
 ```
+
+> 国内网络提示：若 `git clone` 卡在 `github.com:443`，改走 SSH 的 443 端口：
+> `git clone ssh://git@ssh.github.com:443/KCH-8/dsh-agent.git`
 
 `.env` 关键项（全部可选，除 Key 外都有默认值）：
 
