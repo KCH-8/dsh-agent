@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsh-agent"
+version = "0.1.0"
+description = "dsh (DeepSeek Shell) —— 最小形态命令行 Agent，内置 web_search / web_fetch 两个爬虫工具"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "dsh contributors" }]
+keywords = ["agent", "llm", "deepseek", "cli", "crawler", "web-search"]
+dependencies = [
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+    "rich>=13.7",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+dsh = "dsh.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dsh*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

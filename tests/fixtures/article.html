@@ -1,0 +1,63 @@
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>用 requests + BeautifulSoup 写一个会重试的爬虫 - 示例博客</title>
+  <script>console.log("这行脚本不应出现在正文里");</script>
+  <style>.nav{color:red}</style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="nav"><a href="/">导航首页</a><a href="/about">关于本站</a></div>
+  </header>
+
+  <div class="breadcrumb">首页 &gt; 技术 &gt; 爬虫</div>
+
+  <main>
+    <article class="post">
+      <h1>用 requests + BeautifulSoup 写一个会重试的爬虫</h1>
+      <p class="meta">作者：示例 ｜ 2026-11-20 ｜ 阅读 1280</p>
+
+      <p>抓取公开网页时，最先遇到的不是解析问题，而是网络抖动与站点限流。本文给出一份可直接复用的最小实现。</p>
+
+      <h2>一、整体流程</h2>
+      <ul>
+        <li>构造 Session，设置 User-Agent 与超时</li>
+        <li>对 429 / 5xx 做指数退避重试</li>
+        <li>用 BeautifulSoup 解析 DOM，抽标题与正文</li>
+      </ul>
+
+      <h2>二、最小代码</h2>
+      <pre><code>import requests
+
+resp = requests.get(url, timeout=10)
+resp.raise_for_status()
+print(resp.status_code)</code></pre>
+
+      <h2>三、常见坑</h2>
+      <table>
+        <tr><th>现象</th><th>原因</th></tr>
+        <tr><td>中文乱码</td><td>响应头没声明 charset</td></tr>
+        <tr><td>403</td><td>缺少 UA 或被识别为爬虫</td></tr>
+      </table>
+
+      <blockquote>抓取前先看 robots.txt，控制频率比写更多代码更有用。</blockquote>
+
+      <p>完整示例见仓库，欢迎对照 <a href="/docs/retry">重试策略说明</a> 一起看。</p>
+    </article>
+
+    <aside class="sidebar">
+      <div class="related"><a href="/hot">热门文章推荐</a></div>
+    </aside>
+
+    <section class="comments">
+      <div class="comment">评论区第一条（应被过滤）</div>
+      <div class="comment">评论区第二条（应被过滤）</div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>版权所有 示例博客 ｜ 备案号 000000</p>
+  </footer>
+  <div class="advertisement">广告位招租</div>
+</body>
+</html>
