@@ -75,8 +75,10 @@ cp .env.example .env      # 填入 DSH_API_KEY=sk-...
 python -m dsh
 ```
 
-> 国内网络提示：若 `git clone` 卡在 `github.com:443`，改走 SSH 的 443 端口：
-> `git clone ssh://git@ssh.github.com:443/KCH-8/dsh-agent.git`
+> 国内网络提示：`https://` 打不开时改用 SSH，两条通道互为备份，哪条通就走哪条——
+> `git clone git@github.com:KCH-8/dsh-agent.git`（22 端口）
+> `git clone ssh://git@ssh.github.com:443/KCH-8/dsh-agent.git`（HTTPS 被墙但 22 也被封时用）
+> 本机实测：443 会被间歇性 reset，22 更稳；推送失败就换一条重试，不必改配置。
 
 `.env` 关键项（全部可选，除 Key 外都有默认值）：
 
