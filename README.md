@@ -152,6 +152,8 @@ code dsh-agent        # 或在 VS Code 里「打开文件夹」
 
 > 如果终端没自动起来，多半是 VS Code 首次打开时把自动任务请求拦了——允许一次即可；也可以手动执行 `.\.venv\Scripts\python.exe -m dsh --mock`。
 
+Windows 上还有个更省事的入口：双击仓库根目录的 **`run.cmd`**。它会自动判断——`.env` 里有 `DSH_API_KEY` 就连真实模型，没有就进 mock 模式，省得记命令。
+
 ---
 
 ## 项目结构
