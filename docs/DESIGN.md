@@ -203,12 +203,12 @@ run_turn(user_text):
 
 | 文件 | 覆盖内容 | 用例数 |
 | --- | --- | --- |
-| `test_web_search.py` | 四通道解析、uddg 还原、跟踪参数剥离、广告过滤、去重、验证页识别 | 8 |
-| `test_web_fetch.py` | 正文抽取与噪音清除、相对链接补全、内网地址拒绝、段落边界截断 | 11 |
+| `test_web_search.py` | 四通道解析、uddg 还原、跟踪参数剥离、广告过滤、去重、验证页识别、来源站点标注 | 11 |
+| `test_web_fetch.py` | 正文抽取与噪音清除、相对链接补全、内网地址拒绝、段落边界截断、跳转壳页识别与跟随 | 17 |
 | `test_tools_base.py` | schema 形状、必填缺失、未知工具、字符串数字转型、异常封装、重名 | 7 |
 | `test_agent.py` | 循环与消息序列、步数上限、重复拦截、错误回灌、中断回滚、reset | 7 |
 | `test_llm.py` | tool_calls 解析、畸形参数兜底、reasoning 隔离、URL 拼接、Key 脱敏 | 8 |
-| **合计** | 全部离线，不联网不花 token | **41** |
+| **合计** | 全部离线，不联网不花 token | **50** |
 
 不 mock 网络的部分：`search()` 的通道降级逻辑只测参数校验与错误分支，真实抓取靠手工实测（见下节）。
 
@@ -230,6 +230,32 @@ run_turn(user_text):
 
 - 网易号文章 1055 字符，正文完整，分享条/二维码块被清除；
 - 菜鸟教程 1151 字符，标题层级与代码块保留，相对链接被补成绝对地址。
+
+### 9.1 搜狗结果链接是「跳转壳页」（实测踩到的坑）
+
+第一次用 mock 模式跑完整链路时，`web_fetch` 对搜狗的第一条结果直接报「没抽到正文」。抓下来看，
+
+```
+GET https://www.sogou.com/link?url=hedJjaC291OB0PrGj...
+→ 200, 260 字节
+
+<meta content="always" name="referrer">
+<script>window.location.replace("https://blog.csdn.net/.../160721439")</script>
+<noscript><META http-equiv="refresh" content="0;URL='https://blog.csdn.net/...'"></noscript>
+```
+
+原因不是反爬，而是**服务端返回的是一个只含 JS 跳转的壳页**：`requests` 不会执行 JS，`allow_redirects=True` 也拿不到它（这是 200 而不是 3xx）。壳页里的 `url` 参数是加密串，解不出明文，只能跟跳。
+
+修复要点（`web_fetch._redirect_target`）：
+
+1. 判定条件必须**同时**满足「HTML < 4KB」和「去标签后的可见文字 < 80 字符」，否则正常首页里的一行 `location.href` 也会被误判；
+2. 依次尝试 `location.replace/href/assign` 与 `<meta http-equiv="refresh">`，后者属性顺序不固定，所以整标签取出再找 `url=`；
+3. 最多跟 2 跳，成环时明确报「连续跳转超过 2 次」；
+4. **每一跳都重新做 `_assert_public_url` 与 robots 检查** —— 否则攻击者可以用一个公网跳转页把请求引到内网，绕过 SSRF 防护。
+
+修复后同一条链路：搜狗壳页 → `blog.csdn.net/.../160721439`，抓到 26552 字符正文，正常截断。
+
+顺带暴露的第二个问题：搜狗结果里的 URL 长时间是 `/link?url=...`，模型看不出这是哪个站。现在解析器会从 `cite` 里抽站点名（搜狗新版卡片能给全，老版把域名也省略成 `https://www.zhengrua...`），抽不到时就在结果里标一行「这是搜索站的跳转链，web_fetch 会自动跟随」——把限制说清楚，比让模型猜要好。
 
 ---
 

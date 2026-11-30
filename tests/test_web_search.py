@@ -6,6 +6,8 @@ import pytest
 
 from dsh.tools.base import ToolError
 from dsh.tools.web_search import (
+    SearchResponse,
+    SearchResult,
     _looks_blocked,
     parse_bing_html,
     parse_ddg_html,
@@ -84,3 +86,32 @@ def test_empty_query_is_rejected():
 def test_unknown_engine_is_rejected():
     with pytest.raises(ToolError):
         search("python", engine="baidu")
+
+
+def test_results_carry_source_site():
+    """跳转链本身看不出域名，用结果页的 cite 兜底标出来源站点。"""
+    results = parse_so360_html(read_fixture("so360.html"))
+    assert results[0].site == "www.sina.cn"
+
+    text = SearchResponse(query="deepseek", engine="360", results=results).to_text()
+    assert "站点: www.sina.cn" in text
+
+
+def test_site_not_repeated_when_url_already_has_domain():
+    results = parse_bing_html(read_fixture("bing.html"))
+    text = SearchResponse(query="deepseek", engine="bing", results=results).to_text()
+    # bing 的 URL 里已经有域名，不必再单独打一行「站点」
+    assert "站点: www.deepseek.com" not in text
+
+
+def test_redirect_link_is_flagged():
+    results = [
+        SearchResult(
+            title="示例",
+            url="https://www.sogou.com/link?url=hedJjaC291",
+            snippet="摘要内容足够长",
+            engine="sogou",
+        )
+    ]
+    text = SearchResponse(query="q", engine="sogou", results=results).to_text()
+    assert "跳转链" in text

@@ -191,6 +191,9 @@ def _loads_arguments(raw: Any) -> tuple[dict[str, Any], str]:
 # --------------------------------------------------------------------------- #
 
 
+MAX_MOCK_FETCH = 3  # mock 模式下最多换 3 条结果尝试抓正文
+
+
 class MockProvider:
     """不联网的假模型：用固定策略驱动工具调用，用来证明 agent 闭环是通的。
 
@@ -229,14 +232,27 @@ class MockProvider:
                 tool_calls=[ToolCall(self._next_id(), "web_search", {"query": last_user.strip()[:120], "max_results": 5})]
             )
 
-        # 搜索结果 → 抓第一条详情页
-        fetched = any(_tool_name(m) == "web_fetch" for m in tool_messages)
-        if not fetched:
-            url = _first_result_url(tool_messages[-1].get("content", ""))
-            if url:
-                return AssistantTurn(
-                    tool_calls=[ToolCall(self._next_id(), "web_fetch", {"url": url, "max_chars": 4000})]
-                )
+        # 搜索结果 → 逐条抓详情页；上一条抓取失败（站点反爬 5xx / 超时）就换下一条，
+        # 最多试 MAX_MOCK_FETCH 条 —— 真实模型看到工具报错也会这么换策略
+        search_content = ""
+        for message in reversed(tool_messages):
+            if _tool_name(message) == "web_search":
+                search_content = message.get("content") or ""
+                break
+
+        urls = _result_urls(search_content)
+        fetches = [m for m in tool_messages if _tool_name(m) == "web_fetch"]
+        last_failed = bool(fetches) and "执行失败" in (fetches[-1].get("content") or "")
+        if (not fetches or last_failed) and len(fetches) < min(MAX_MOCK_FETCH, len(urls)):
+            return AssistantTurn(
+                tool_calls=[
+                    ToolCall(
+                        self._next_id(),
+                        "web_fetch",
+                        {"url": urls[len(fetches)], "max_chars": 4000},
+                    )
+                ]
+            )
 
         return AssistantTurn(content=self._summarize(tool_messages))
 
@@ -282,9 +298,9 @@ def _first_url(text: str) -> str:
     return match.group(0) if match else ""
 
 
-def _first_result_url(search_output: str) -> str:
-    match = re.search(r"^URL:\s*(\S+)", search_output or "", flags=re.MULTILINE)
-    return match.group(1) if match else ""
+def _result_urls(search_output: str) -> list[str]:
+    """按顺序取出搜索结果里的全部 URL（去重由 web_search 负责）。"""
+    return re.findall(r"^URL:\s*(\S+)", search_output or "", flags=re.MULTILINE)
 
 
 def build_provider(settings: Settings) -> Provider:

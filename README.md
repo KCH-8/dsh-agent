@@ -3,7 +3,7 @@
 > 一个跑在命令行里的**最小形态 Agent**：单进程、单循环、两个爬虫工具。
 > 用来看清「模型 → 调工具 → 读观测 → 再决定」这条闭环到底是怎么转起来的。
 
-[![tests](https://img.shields.io/badge/tests-41%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+[![tests](https://img.shields.io/badge/tests-50%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
 
 仓库：<https://github.com/KCH-8/dsh-agent>
 
@@ -29,6 +29,7 @@
 - [功能](#功能)
 - [快速开始](#快速开始)
 - [三种用法](#三种用法)
+- [在 VS Code 里跑](#在-vs-code-里跑)
 - [项目结构](#项目结构)
 - [它是怎么跑起来的](#它是怎么跑起来的)
 - [两个工具的实现要点](#两个工具的实现要点)
@@ -126,6 +127,33 @@ python -m dsh --mock "爬虫怎么控制请求频率"
 
 ---
 
+## 在 VS Code 里跑
+
+仓库自带 `.vscode/` 配置，clone 下来就能用，不用手动配解释器、不用手动 activate：
+
+```bash
+code dsh-agent        # 或在 VS Code 里「打开文件夹」
+```
+
+打开后会发生三件事：
+
+1. **终端自动启动**，面板里已经在跑 `python -m dsh --mock`，光标停在 `你 ›` 上，直接输入问题即可（如「BeautifulSoup 怎么选中 class 含 foo 的 div」）。它不调模型，但 `web_search` / `web_fetch` 是**真的联网抓取**。
+2. 左下角解释器已指向 `.venv`，终端环境设了 `PYTHONUTF8=1`，Windows 下不会出现 rich 画框错位或中文乱码。
+3. 想跑别的模式：`Ctrl+Shift+P` → `Tasks: Run Task`，可选
+
+| 任务 | 作用 |
+| --- | --- |
+| `dsh: 交互模式（离线 mock）` | 无 Key 演示，打开文件夹时自动运行 |
+| `dsh: 交互模式（真实模型）` | 读 `.env` 里的 `DSH_API_KEY`，调用 DeepSeek |
+| `dsh: 跑测试` | `pytest -v`（`Ctrl+Shift+B` 也可） |
+| `dsh: 打印工具 Schema` | 导出工具定义，写报告用 |
+
+按 `F5` 可直接调试：`launch.json` 里预置了「交互模式（mock）」和「一次性问答（mock）」，可以在 `agent.run_turn` 或工具函数里打断点，看消息是怎么一条条追加进去的。
+
+> 如果终端没自动起来，多半是 VS Code 首次打开时把自动任务请求拦了——允许一次即可；也可以手动执行 `.\.venv\Scripts\python.exe -m dsh --mock`。
+
+---
+
 ## 项目结构
 
 ```
@@ -142,7 +170,7 @@ dsh-agent/
 │       ├── net.py         # HTTP 公共层：UA 轮换、同域限速、退避重试、编码解码
 │       ├── web_search.py  # 四个搜索引擎的抓取 + 解析 + 降级
 │       └── web_fetch.py   # 正文抽取、噪音清理、SSRF 防护、截断
-├── tests/                 # 41 个离线测试 + 5 个真实页面 fixture
+├── tests/                 # 50 个离线测试 + 6 个真实页面 fixture
 ├── docs/DESIGN.md         # 设计文档：协议、时序、失败策略、实测数据
 └── .env.example
 ```
@@ -199,7 +227,7 @@ assistant   "先给结论：..."                    ← 不再要工具，本轮
 
 | 难点 | 处理方式 |
 | --- | --- |
-| 结果链接是跳转壳<br>`//duckduckgo.com/l/?uddg=<编码>` | 解析 `uddg` 参数并 `unquote` 还原真实地址；搜狗/360 的 `/link?url=` 则保留（`web_fetch` 会自动跟随 302） |
+| 结果链接是跳转壳<br>`//duckduckgo.com/l/?uddg=<编码>` | 解析 `uddg` 参数并 `unquote` 还原真实地址；搜狗/360 的 `/link?url=` 是加密串解不出，保留原样并在结果里标注「跳转链」，由 `web_fetch` 跟随 |
 | 关键词被 `<em>` 高亮切碎 | 用空格连接文本段后做定点去空格：中文之间、标点前、连字符两侧，避免「Python .org」「DeepSeek- V4」 |
 | 编码混乱 | 按 响应头 charset → UTF-8 → GB18030 依次严格解码 |
 | 站点反爬 | 四通道降级 + 同域 ≥1s 间隔 + UA 池轮换 + 429/5xx 指数退避 |
@@ -208,6 +236,7 @@ assistant   "先给结论：..."                    ← 不再要工具，本轮
 ### `web_fetch`：抓正文而不是抓整页
 
 - **噪音清理**：先按标签删（script/style/nav/footer/aside/header/form…），再按 class/id 语义删小体积块（`share`/`recommend`/`qrcode`/`ad` 等），并且要求「文本量小 + 无成段文字」才删，避免误伤正文。
+- **跳转壳页跟随**：搜索结果的 `/link?url=hedJj...` 是**加密参数**，解不出来，服务端只回一个 260 字节的壳页：`window.location.replace("真实地址")` + `<noscript><meta refresh>`。`requests` 拿到的是这个壳，直接抽正文永远是空的。所以先判定「页面 < 4KB 且可见文字 < 80 字符」才认为是壳页，再取 JS / meta refresh 里的目标地址，最多跟 2 跳；**每一跳都重新做 IP 校验与 robots 检查**，防止被壳页带到内网。
 - **正文定位**：`article` / `main` 优先，否则按「`<p>` 文字量 − 链接文字量 × 0.6」打分选最像正文的容器。
 - **结构化输出**：标题转 `#`，列表转 `-`，表格转 `a | b`，代码块加围栏——比直接丢 HTML 省一半以上 token，模型也更好读。
 - **SSRF 防护**：域名先解析成 IP，私有/回环/链路本地/保留地址一律拒绝（`127.0.0.1`、`10.0.0.0/8`、`localhost`、`file://`…）。
@@ -243,13 +272,13 @@ assistant   "先给结论：..."                    ← 不再要工具，本轮
 ## 测试
 
 ```bash
-pytest -q          # 41 passed
+pytest -q          # 50 passed
 ```
 
 全部离线，不联网、不花 token：
 
 - `test_web_search.py` —— 用 fixtures 里**从真实页面截取**的前 3 个结果块，验证三个解析器；含 uddg 还原、utm 参数剥离、广告过滤、去重、验证页识别。
-- `test_web_fetch.py` —— 正文抽取（结构保留 / 噪音清除 / 相对链接补全）、内网地址拒绝、段落边界截断。
+- `test_web_fetch.py` —— 正文抽取（结构保留 / 噪音清除 / 相对链接补全）、内网地址拒绝、段落边界截断；**跳转壳页**的单测与端到端跟随（含每跳 SSRF 检查、环状跳转兜底）。
 - `test_agent.py` —— 脚本化假模型驱动循环：工具调用→观测回填、步数上限强制收尾、重复调用拦截、工具报错回灌、中断回滚。
 - `test_llm.py` —— tool_calls 解析、非法 JSON 参数兜底、`reasoning_content` 隔离、base_url 拼接。
 - `test_tools_base.py` —— schema 形状、必填参数缺失、未知工具、字符串数字转型、handler 异常不外抛。
@@ -301,7 +330,7 @@ CI 见 `.github/workflows/ci.yml`（push 时自动跑 pytest）。
 | 正文抽取算法 | `dsh/tools/web_fetch.py` → `html_to_text` / `_pick_content_root` |
 | 安全考虑 | `web_fetch._assert_public_url`（SSRF）、`Tool._coerce`（参数校验） |
 | 错误处理 | 工具异常一律转成文本观测，不炸循环；模型 API 错误分级提示（401/402/429/5xx） |
-| 可测试性 | `tests/`，41 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
+| 可测试性 | `tests/`，50 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
 | 实测数据 | 本文「实测：搜索引擎通道怎么选」+ `docs/DESIGN.md` |
 
 更细的协议与时序说明见 [`docs/DESIGN.md`](docs/DESIGN.md)。

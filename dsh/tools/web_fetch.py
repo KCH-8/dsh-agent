@@ -26,6 +26,7 @@ from .net import build_session, decode_bytes, http_get
 MAX_BYTES = 3 * 1024 * 1024  # 单页最多读 3MB，防止被大文件拖死
 DEFAULT_MAX_CHARS = 6000
 MAX_CHARS_LIMIT = 20000
+MAX_REDIRECT_HOPS = 2  # 跳转壳页最多跟两跳（搜索结果 → 站点 → 站内跳转）
 
 # 纯文本类内容直接返回（不做 DOM 清洗）
 _PLAIN_TYPES = (
@@ -88,6 +89,14 @@ _JUNK_SELECTORS = [
 ]
 
 _HEADING_RE = re.compile(r"^h([1-6])$")
+
+# 跳转壳页的两种写法：JS 赋值 / meta refresh
+_JS_REDIRECT_RE = re.compile(
+    r"""location\s*(?:\.href\s*)?(?:=|\.replace\(\s*|\.assign\(\s*)\s*["']([^"'\s<>]+)["']""",
+    re.I,
+)
+_META_TAG_RE = re.compile(r"<meta[^>]*>", re.I)
+_META_URL_RE = re.compile(r"""url\s*=\s*["']?([^"'\s>]+)""", re.I)
 
 # class/id 里出现这些词、且自身内容很短、又不含段落的元素，基本是分享/推荐/广告组件
 _NOISE_TOKENS = {
@@ -160,66 +169,131 @@ def fetch(
 ) -> FetchResult:
     settings = settings or Settings.from_env()
     url = _normalize_url(url)
-    _assert_public_url(url)
-
     max_chars = max(500, min(int(max_chars or DEFAULT_MAX_CHARS), MAX_CHARS_LIMIT))
 
-    if settings.respect_robots and not _robots_allows(url, settings):
-        raise ToolError(
-            f"robots.txt 不允许抓取 {url}。"
-            "（可用 DSH_RESPECT_ROBOTS=false 关闭该检查，但请自行确认使用场景合规）"
-        )
-
     session = build_session(settings)
-    response = http_get(
-        session,
-        url,
-        timeout=settings.timeout,
-        stream=True,
-        headers={"Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"},
-    )
+    hop_url = url
 
-    try:
-        content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        _guard_content_type(url, content_type)
-        raw = _read_limited(response, MAX_BYTES)
-        final_url = response.url or url
-        status = response.status_code
-    finally:
-        response.close()
+    # 跳转壳页最多跟 MAX_REDIRECT_HOPS 跳；每一跳都重新做安全与 robots 检查
+    for hop in range(MAX_REDIRECT_HOPS + 1):
+        _assert_public_url(hop_url)
 
-    if content_type in _PLAIN_TYPES or content_type.endswith("+json") or content_type.endswith("+xml"):
-        text = decode_bytes(raw, response.headers.get("Content-Type", ""))
+        if settings.respect_robots and not _robots_allows(hop_url, settings):
+            raise ToolError(
+                f"robots.txt 不允许抓取 {hop_url}。"
+                "（可用 DSH_RESPECT_ROBOTS=false 关闭该检查，但请自行确认使用场景合规）"
+            )
+
+        response = http_get(
+            session,
+            hop_url,
+            timeout=settings.timeout,
+            stream=True,
+            headers={"Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"},
+        )
+        try:
+            content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            _guard_content_type(hop_url, content_type)
+            raw = _read_limited(response, MAX_BYTES)
+            final_url = response.url or hop_url
+            status = response.status_code
+            charset_header = response.headers.get("Content-Type", "")
+        finally:
+            response.close()
+
+        if _is_plain_type(content_type):
+            text = decode_bytes(raw, charset_header)
+            result_text, truncated = _truncate(text, max_chars)
+            return FetchResult(
+                url=url,
+                final_url=final_url,
+                status=status,
+                content_type=content_type,
+                title="",
+                text=result_text,
+                truncated=truncated,
+                total_chars=len(text),
+            )
+
+        html = decode_bytes(raw, charset_header)
+
+        # 搜索引擎结果页的链接多是壳页，正文只有一行 location.replace("真实地址")
+        target = _redirect_target(html, final_url)
+        if target and target != hop_url:
+            if hop < MAX_REDIRECT_HOPS:
+                hop_url = target
+                continue
+            raise ToolError(f"连续跳转超过 {MAX_REDIRECT_HOPS} 次，放弃抓取：{url}")
+
+        title, text = html_to_text(html, final_url)
+        if not text:
+            raise ToolError(
+                "页面里没抽到正文：可能是纯前端渲染（需要 JS）或内容是图片。"
+                "可以换一个静态页面，或用 web_search 找该主题的其他来源。"
+            )
         result_text, truncated = _truncate(text, max_chars)
         return FetchResult(
             url=url,
             final_url=final_url,
             status=status,
-            content_type=content_type,
-            title="",
+            content_type=content_type or "text/html",
+            title=title,
             text=result_text,
             truncated=truncated,
             total_chars=len(text),
         )
 
-    html = decode_bytes(raw, response.headers.get("Content-Type", ""))
-    title, text = html_to_text(html, final_url)
-    if not text:
-        raise ToolError(
-            "页面里没抽到正文：可能是纯前端渲染（需要 JS）或内容是图片。"
-            "可以换一个静态页面，或用 web_search 找该主题的其他来源。"
-        )
-    result_text, truncated = _truncate(text, max_chars)
-    return FetchResult(
-        url=url,
-        final_url=final_url,
-        status=status,
-        content_type=content_type or "text/html",
-        title=title,
-        text=result_text,
-        truncated=truncated,
-        total_chars=len(text),
+    raise ToolError(f"连续跳转超过 {MAX_REDIRECT_HOPS} 次，放弃抓取：{url}")
+
+
+def _is_plain_type(content_type: str) -> bool:
+    return (
+        content_type in _PLAIN_TYPES
+        or content_type.endswith("+json")
+        or content_type.endswith("+xml")
     )
+
+
+def _redirect_target(html: str, base_url: str) -> str | None:
+    """识别「跳转中间页」，取出真实目标地址；正常页面返回 None。
+
+    搜狗 / 360 的结果链接形如 `.../link?url=hedJj...`（加密参数，解不出来），
+    服务端只返回一个几百字节的壳页：
+        window.location.replace("https://真实文章")
+        <noscript><meta http-equiv="refresh" content="0;URL='https://真实文章'"></noscript>
+    不跟这一跳，抽正文永远是空的。
+
+    判定要同时满足「页面很小」和「可见文字几乎为零」，避免把正常首页的
+    跳转脚本误判成壳页。
+    """
+    if len(html) > 4096:
+        return None
+
+    visible = re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>", " ", html, flags=re.S | re.I)
+    if len(" ".join(visible.split())) > 80:
+        return None
+
+    target = None
+    match = _JS_REDIRECT_RE.search(html)
+    if match:
+        target = match.group(1)
+    else:
+        # meta refresh 的属性顺序不固定，整标签取出再判断
+        for tag in _META_TAG_RE.findall(html):
+            if "refresh" not in tag.lower():
+                continue
+            inner = _META_URL_RE.search(tag)
+            if inner:
+                target = inner.group(1)
+                break
+
+    if not target:
+        return None
+
+    absolute = urljoin(base_url, target.strip())
+    if not absolute.lower().startswith(("http://", "https://")):
+        return None
+    return absolute
 
 
 # --------------------------------------------------------------------------- #

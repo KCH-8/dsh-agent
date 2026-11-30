@@ -57,6 +57,7 @@ class SearchResult:
     url: str
     snippet: str = ""
     engine: str = ""
+    site: str = ""  # 来源站点；搜狗/360 的跳转链自身看不出域名，靠结果页的 cite 兜底
 
 
 @dataclass
@@ -84,6 +85,10 @@ class SearchResponse:
         for index, item in enumerate(self.results, start=1):
             lines.append(f"[{index}] {_truncate(item.title, TITLE_LIMIT)}")
             lines.append(f"URL: {item.url}")
+            if item.site and item.site not in item.url:
+                lines.append(f"站点: {item.site}")
+            if _is_redirect_link(item.url):
+                lines.append("说明: 这是搜索站的跳转链，web_fetch 会自动跟随到真实页面")
             if item.snippet:
                 lines.append(f"摘要: {_truncate(item.snippet, SNIPPET_LIMIT)}")
             lines.append("")
@@ -120,7 +125,15 @@ def parse_sogou_html(html: str) -> list[SearchResult]:
                     break
         if len(snippet) < 10:
             snippet = _longest_leaf_text(block, exclude=title)
-        results.append(SearchResult(title=title, url=url, snippet=snippet, engine="sogou"))
+        results.append(
+            SearchResult(
+                title=title,
+                url=url,
+                snippet=snippet,
+                engine="sogou",
+                site=_extract_site(block.select_one("a.citeLinkClass") or block.select_one("cite")),
+            )
+        )
     return _dedupe(results)
 
 
@@ -140,7 +153,15 @@ def parse_so360_html(html: str) -> list[SearchResult]:
         snippet = _first_text(block, ("p.res-desc", "div.res-desc", "div.res-rich", "p"))
         if len(snippet) < 10:
             snippet = _longest_leaf_text(block, exclude=title)
-        results.append(SearchResult(title=title, url=url, snippet=snippet, engine="360"))
+        results.append(
+            SearchResult(
+                title=title,
+                url=url,
+                snippet=snippet,
+                engine="360",
+                site=_extract_site(block.select_one("cite") or block.select_one(".res-linkinfo")),
+            )
+        )
     return _dedupe(results)
 
 
@@ -156,7 +177,15 @@ def parse_bing_html(html: str) -> list[SearchResult]:
         if not title or not url.startswith("http"):
             continue
         snippet = _first_text(block, (".b_caption p", "p"))
-        results.append(SearchResult(title=title, url=_strip_tracking(url), snippet=snippet, engine="bing"))
+        results.append(
+            SearchResult(
+                title=title,
+                url=_strip_tracking(url),
+                snippet=snippet,
+                engine="bing",
+                site=_extract_site(block.select_one("cite")),
+            )
+        )
     return _dedupe(results)
 
 
@@ -227,6 +256,33 @@ def _normalize_text(text: str) -> str:
     text = _OPEN_BRACKET.sub(r"\1", text)
     text = _HYPHEN_GAP.sub("-", text)
     return text.strip()
+
+
+# TLD 限 2-5 个字母：避免把「https://www.deepseek...」这类被截断的文本
+# 误判成域名 www.deepseek
+def _is_redirect_link(url: str) -> bool:
+    """判断是否是搜索站自己的跳转链（sogou /link?url=、so.com /link?m=）。"""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return host.endswith(("sogou.com", "so.com")) and "/link" in parsed.path
+
+
+_SITE_RE = re.compile(
+    r"[a-zA-Z0-9][a-zA-Z0-9\-]*(?:\.[a-zA-Z0-9\-]+)*\.[a-zA-Z]{2,5}(?![a-zA-Z0-9])"
+)
+
+
+def _extract_site(node: Tag | None) -> str:
+    """从结果页的 cite 文本里取出站点域名。
+
+    搜狗/360 的标题链接是 `link?url=<加密串>`，域名信息只出现在 cite 里
+    （形如「深度求索 https://www.deepseek.com 2026-04-24」）。抽出来给模型
+    判断来源可信度，比一串加密参数有用得多。
+    """
+    if node is None:
+        return ""
+    match = _SITE_RE.search(_node_text(node))
+    return match.group(0).lower() if match else ""
 
 
 def _first_text(block: Tag, selectors: tuple[str, ...]) -> str:

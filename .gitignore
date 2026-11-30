@@ -33,6 +33,9 @@ transcripts/
 
 # 编辑器
 .idea/
-.vscode/
 .DS_Store
+
+# .vscode 下的 tasks/launch/settings 是有意共享的（老师 clone 下来能一键跑），
+# 只有个人本地覆盖文件不提交
+.vscode/settings.local.json
 Thumbs.db
