@@ -70,6 +70,15 @@ def _load_settings(args: argparse.Namespace) -> Settings:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    # 评测平台（Harness Bench）的调用格式：dsh --baseurl ... --key ... prompt "..."
+    # 参数名与交互模式完全不同，先分流，避免 argparse 报「无法识别」
+    if any(token in ("--baseurl", "--key") for token in argv):
+        from .harness import run as run_harness
+
+        return run_harness(argv)
+
     args = build_parser().parse_args(argv)
     settings = _load_settings(args)
 

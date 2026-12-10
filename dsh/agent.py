@@ -58,12 +58,14 @@ class Agent:
         provider: Provider | None = None,
         registry: ToolRegistry | None = None,
         emit: Emitter | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
         self.provider = provider or build_provider(self.settings)
         self.registry = registry or build_registry(self.settings)
         self._emit_cb = emit
-        self.messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.system_prompt = system_prompt or SYSTEM_PROMPT
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
         self.usage_total: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self.turns = 0
 
@@ -77,7 +79,7 @@ class Agent:
 
     def reset(self) -> None:
         """清空上下文，保留 system prompt。"""
-        self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.messages = [{"role": "system", "content": self.system_prompt}]
         self.turns = 0
         self.emit("reset")
 
@@ -104,12 +106,18 @@ class Agent:
 
     # ---------- 主循环 ----------
 
-    def run_turn(self, user_text: str) -> str:
-        user_text = (user_text or "").strip()
-        if not user_text:
+    def run_turn(self, user_text: str | list[dict[str, Any]]) -> str:
+        """跑一轮。user_text 可以是纯文本，也可以是带图片的多模态 content 数组。"""
+        content: Any = user_text
+        if isinstance(user_text, str):
+            text = user_text.strip()
+            if not text:
+                raise ValueError("输入不能为空")
+            content = text
+        elif not user_text:
             raise ValueError("输入不能为空")
 
-        self.messages.append({"role": "user", "content": user_text})
+        self.messages.append({"role": "user", "content": content})
         self.turns += 1
 
         repeated: dict[tuple[str, str], int] = {}

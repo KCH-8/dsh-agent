@@ -44,6 +44,7 @@ _host_lock = threading.Lock()
 
 def build_session(settings: Settings, *, accept: str = ACCEPT_HTML) -> requests.Session:
     session = requests.Session()
+    session.trust_env = settings.trust_env
     session.headers.update(
         {
             "User-Agent": random.choice(UA_POOL),

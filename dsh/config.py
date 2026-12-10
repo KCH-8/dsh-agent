@@ -77,9 +77,15 @@ class Settings:
     max_tokens: int = 2048
     max_steps: int = 8
     timeout: int = 20
+    # 单次模型请求的读超时（秒）。0 表示按 timeout 自动推算。
+    # 评测平台给的单题预算很紧，需要比交互模式更短的等待，否则一次慢响应就吃掉整题。
+    llm_timeout: float = 0.0
     proxy: str = ""
     user_agent: str = DEFAULT_USER_AGENT
     respect_robots: bool = False
+    # 是否读取系统代理环境变量（HTTP_PROXY / HTTPS_PROXY）。
+    # 评测平台需要可复现的直连，所以 bench 模式会关掉它。
+    trust_env: bool = True
     mock: bool = False
 
     # ---------- 构造 ----------

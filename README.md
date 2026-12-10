@@ -3,7 +3,7 @@
 > 一个跑在命令行里的**最小形态 Agent**：单进程、单循环、两个爬虫工具。
 > 用来看清「模型 → 调工具 → 读观测 → 再决定」这条闭环到底是怎么转起来的。
 
-[![tests](https://img.shields.io/badge/tests-61%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+[![tests](https://img.shields.io/badge/tests-83%20passed-brightgreen)](https://github.com/KCH-8/dsh-agent/actions/workflows/ci.yml) [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
 
 仓库：<https://github.com/KCH-8/dsh-agent>
 
@@ -31,6 +31,7 @@
 - [三种用法](#三种用法)
 - [终端长什么样](#终端长什么样)
 - [在 VS Code 里跑](#在-vs-code-里跑)
+- [接入评测平台（Harness Bench）](#接入评测平台harness-bench)
 - [项目结构](#项目结构)
 - [它是怎么跑起来的](#它是怎么跑起来的)
 - [两个工具的实现要点](#两个工具的实现要点)
@@ -206,6 +207,48 @@ Windows 上还有个更省事的入口：双击仓库根目录的 **`run.cmd`**�
 
 ---
 
+## 接入评测平台（Harness Bench）
+
+`dsh` 可以直接作为评测平台的 Agent 参赛。平台不读 `.env`、不进 REPL，而是**每题启动一次进程**，把模型地址和临时凭据用参数传进来：
+
+```bash
+dsh --baseurl <模型地址> --key <临时凭据> prompt "<完整提示词>"
+```
+
+识别这三个参数后走 `dsh/harness.py`，而不是交互入口。差别只有三点：配置全来自命令行、只跑一轮、把过程写成平台能校验的 JSONL。**agent 循环本身一行没改**——这一层是纯适配器。
+
+跑完在 `stdout` 输出（日志一律走 `stderr`）：
+
+```
+<hb_result>
+{"answer": "2.34.2", "outputs": [], "trace": "/abs/path/dsh_trace.jsonl"}
+</hb_result>
+```
+
+轨迹按平台规则生成，两条容易被忽略但会直接判 `output_error` 的细节：
+
+| 规则 | 踩过的坑 |
+|---|---|
+| `tool` 记录只能是 `name` / `arguments` / `result` | 一开始顺手带了 `content: ""`，多一个字段就是 `output_error` |
+| `turn` 从 1 开始，系统提示用 0 | 步数用尽后程序自己插入的收尾指令是 `user` 消息，会让 `turn` 跳到 2；改记成 `context`（附 `source: "step_limit"`）才不冒充用户发言 |
+
+另外三处工程处理：模型名走 `GET /models` 自动发现（平台只给地址不给模型）；`trust_env=False` 不吃 shell 里的 `HTTP_PROXY`，保证结果可复现；150 秒软超时，快到点就不再发起新请求，宁可交一个短答案也不让整题超时。
+
+配套 22 个离线用例（`tests/test_harness.py`）专盯这些格式约束，CI 里和其余测试一起跑。
+
+### 实测结果（WebSearch Bench v1，7 题）
+
+| 轮次 | 配置 | 结果 |
+| --- | --- | --- |
+| 1 | 4 步、150 秒预算 | 28.57%（2/7），首题卡到 180 秒被判超时 |
+| 2 | 收紧读超时 + 后台线程守时间闸 | 42.86%（3/7），再没出现过 timeout |
+| 3 | 5 步 + 禁止连着换关键词搜索 | **57.14%（4/7）**，当轮 80 人里第 53 |
+| 4 | 打开图片多模态（实验） | 28.57%，读图让一题超时，已改成默认关闭 |
+
+同一份代码单题耗时在 20–160 秒之间浮动，分数波动主要来自平台模型排队，而不是工具链。7 道题里有 4 道带「索引图/附件」，纯文本只能靠题干里的机构名去撞，这是剩下的主要失分点；`DSH_BENCH_IMAGES=1` 可以打开读图，但在网络慢的时候会吃掉整题预算。
+
+---
+
 ## 项目结构
 
 ```
@@ -222,7 +265,7 @@ dsh-agent/
 │       ├── net.py         # HTTP 公共层：UA 轮换、同域限速、退避重试、编码解码
 │       ├── web_search.py  # 四个搜索引擎的抓取 + 解析 + 降级
 │       └── web_fetch.py   # 正文抽取、噪音清理、SSRF 防护、截断
-├── tests/                 # 61 个离线测试 + 6 个真实页面 fixture
+├── tests/                 # 83 个离线测试 + 6 个真实页面 fixture
 ├── docs/DESIGN.md         # 设计文档：协议、时序、失败策略、实测数据
 └── .env.example
 ```
@@ -324,7 +367,7 @@ assistant   "先给结论：..."                    ← 不再要工具，本轮
 ## 测试
 
 ```bash
-pytest -q          # 61 passed
+pytest -q          # 83 passed
 ```
 
 全部离线，不联网、不花 token：
@@ -382,7 +425,7 @@ CI 见 `.github/workflows/ci.yml`（push 时自动跑 pytest）。
 | 正文抽取算法 | `dsh/tools/web_fetch.py` → `html_to_text` / `_pick_content_root` |
 | 安全考虑 | `web_fetch._assert_public_url`（SSRF）、`Tool._coerce`（参数校验） |
 | 错误处理 | 工具异常一律转成文本观测，不炸循环；模型 API 错误分级提示（401/402/429/5xx） |
-| 可测试性 | `tests/`，61 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
+| 可测试性 | `tests/`，83 个离线用例；`llm.Provider` 协议让模型可被脚本替换 |
 | 实测数据 | 本文「实测：搜索引擎通道怎么选」+ `docs/DESIGN.md` |
 
 更细的协议与时序说明见 [`docs/DESIGN.md`](docs/DESIGN.md)。

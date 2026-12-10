@@ -208,8 +208,9 @@ run_turn(user_text):
 | `test_tools_base.py` | schema 形状、必填缺失、未知工具、字符串数字转型、异常封装、重名 | 7 |
 | `test_agent.py` | 循环与消息序列、步数上限、重复拦截、错误回灌、中断回滚、reset、事件携带 limit / 本轮 token 增量 | 8 |
 | `test_console.py` | 窄终端（60 列）下任何一行都不超过宽度、步骤框与耗时取舍、失败原因回显、本轮小结、横幅降级、进度条 | 10 |
+| `test_harness.py` | 平台参数解析、轨迹 seq/turn/字段白名单、step_limit 记成 context、模型名发现、附件转多模态、读图失败回退 | 22 |
 | `test_llm.py` | tool_calls 解析、畸形参数兜底、reasoning 隔离、URL 拼接、Key 脱敏 | 8 |
-| **合计** | 全部离线，不联网不花 token | **61** |
+| **合计** | 全部离线，不联网不花 token | **83** |
 
 不 mock 网络的部分：`search()` 的通道降级逻辑只测参数校验与错误分支，真实抓取靠手工实测（见下节）。
 

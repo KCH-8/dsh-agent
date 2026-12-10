@@ -64,10 +64,16 @@ class DeepSeekProvider:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._session = requests.Session()
+        self._session.trust_env = settings.trust_env
         if settings.proxy:
             self._session.proxies.update({"http": settings.proxy, "https": settings.proxy})
 
     # 网络细节都藏在这里，agent 不感知
+    def _read_timeout(self) -> float:
+        if self.settings.llm_timeout:
+            return self.settings.llm_timeout
+        return max(30, self.settings.timeout * 4)
+
     def chat(self, messages: list[dict[str, Any]], tools: list[dict] | None = None) -> AssistantTurn:
         if not self.settings.has_api_key:
             raise LLMError(
@@ -98,7 +104,7 @@ class DeepSeekProvider:
                     self.settings.chat_url,
                     json=payload,
                     headers=headers,
-                    timeout=(10, max(30, self.settings.timeout * 4)),
+                    timeout=(min(10, self.settings.llm_timeout or 10), self._read_timeout()),
                 )
             except requests.RequestException as exc:
                 last_error = f"网络异常：{exc.__class__.__name__} {exc}"
