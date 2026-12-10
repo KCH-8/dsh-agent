@@ -79,3 +79,30 @@ def test_duplicate_tool_name_is_rejected():
         registry.register(
             Tool(name="echo", description="重复", parameters={"type": "object", "properties": {}}, handler=_echo)
         )
+
+
+def test_tool_watchdog_returns_error_instead_of_hanging(monkeypatch):
+    """DNS 卡死这类 requests timeout 管不到的情况，必须由看门狗兜住。"""
+    import time as _time
+
+    from dsh.tools.base import Tool, ToolRegistry
+
+    def slow(query: str):
+        _time.sleep(2)
+        return "太慢了", {}
+
+    tool = Tool(
+        name="slow",
+        description="d",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        handler=slow,
+    )
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    monkeypatch.setenv("DSH_TOOL_TIMEOUT", "0.3")
+    started = _time.monotonic()
+    result = registry.run("slow", {"query": "x"})
+    assert result.ok is False
+    assert "超过" in result.content
+    assert _time.monotonic() - started < 1.5

@@ -9,6 +9,8 @@ from dsh.tools.web_search import (
     SearchResponse,
     SearchResult,
     _looks_blocked,
+    _toutiao_target,
+    parse_toutiao_html,
     parse_bing_html,
     parse_ddg_html,
     parse_so360_html,
@@ -85,7 +87,7 @@ def test_empty_query_is_rejected():
 
 def test_unknown_engine_is_rejected():
     with pytest.raises(ToolError):
-        search("python", engine="baidu")
+        search("python", engine="google")
 
 
 def test_results_carry_source_site():
@@ -115,3 +117,36 @@ def test_redirect_link_is_flagged():
     ]
     text = SearchResponse(query="q", engine="sogou", results=results).to_text()
     assert "跳转链" in text
+
+
+def test_parse_toutiao_merges_title_and_snippet_cards():
+    html = """
+    <div>
+      <a href="/search/jump?aid=1455&amp;jtoken=x&amp;url=https%3A%2F%2Ftoutiao.com%2Fgroup%2F123%2F">
+        MiniMax发布中期财报: ARR 达8亿美元
+      </a>
+      <a href="/search/jump?aid=1455&amp;jtoken=x&amp;url=https%3A%2F%2Ftoutiao.com%2Fgroup%2F123%2F">
+        8月26日，港股盘后，MiniMax 发布了上市以来的首份中期业绩。上半年总收入1.17亿美元
+      </a>
+      <a href="/search/jump?aid=1455&amp;jtoken=y&amp;url=https%3A%2F%2Ftoutiao.com%2Fgroup%2F456%2F">
+        另一篇文章的标题在这里
+      </a>
+    </div>
+    """
+    results = parse_toutiao_html(html)
+
+    # 同一篇文章的「标题卡 + 摘要卡」应合并为一条
+    assert len(results) == 2
+    first = results[0]
+    assert first.engine == "toutiao"
+    assert first.url == "https://toutiao.com/group/123/"
+    assert "MiniMax" in first.title
+    assert "1.17亿美元" in first.snippet
+
+
+def test_toutiao_target_unwraps_zlink_h5_url():
+    href = (
+        "/search/jump?aid=1455&jtoken=z&url=https%3A%2F%2Farticle.zlink.toutiao.com%2FJ4dQM"
+        "%3Fh5_url%3Dhttps%253A%252F%252Ftoutiao.com%252Fgroup%252F999%252F"
+    )
+    assert _toutiao_target(href).startswith("https://toutiao.com/group/999")

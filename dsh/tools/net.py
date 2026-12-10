@@ -81,19 +81,29 @@ def http_get(
     timeout: int = 20,
     retries: int = 3,
     stream: bool = False,
+    deadline: float | None = None,
 ) -> requests.Response:
-    """GET 一个 URL，带限速 + 退避重试。非 2xx 抛 ToolError（信息面向模型可读）。"""
+    """GET 一个 URL，带限速 + 退避重试。非 2xx 抛 ToolError（信息面向模型可读）。
+
+    deadline（time.monotonic 时间点）用于「整题预算」：快到点了就不再重试，
+    宁可早失败把控制权交回 agent，也不要卡在一个站点上烧掉几十秒。
+    """
     host = urlparse(url).hostname or ""
     last_error = ""
 
     for attempt in range(retries):
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 1.0:
+            raise ToolError(f"抓取 {url} 失败：时间预算已用尽")
+        call_timeout = timeout if remaining is None else max(2.0, min(timeout, remaining))
+
         _respect_host_interval(host)
         try:
             resp = session.get(
                 url,
                 params=params,
                 headers=headers,
-                timeout=timeout,
+                timeout=call_timeout,
                 stream=stream,
                 allow_redirects=True,
             )
@@ -106,6 +116,8 @@ def http_get(
                 return resp
 
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries - 1:
+                if deadline is not None and deadline - time.monotonic() < 3.0:
+                    raise ToolError(f"抓取 {url} 失败：HTTP {resp.status_code}，时间预算已用尽")
                 time.sleep(1.2 * (2**attempt) + random.uniform(0, 0.4))
                 last_error = f"HTTP {resp.status_code}"
                 continue
@@ -113,6 +125,8 @@ def http_get(
             raise ToolError(_describe_http_error(resp.status_code))
 
         if attempt < retries - 1:
+            if deadline is not None and deadline - time.monotonic() < 3.0:
+                break
             time.sleep(0.8 * (attempt + 1))
 
     raise ToolError(f"抓取 {url} 失败：{last_error}，重试 {retries} 次仍未成功")

@@ -125,7 +125,17 @@ def test_broken_tool_arguments_fall_back_to_raw():
 def test_clean_answer_strips_wrapping_quotes_and_secret():
     assert _clean_answer("  \"42\"  ", "sk-secret") == "42"
     assert _clean_answer("sk-secret42", "sk-secret") == "42"
-    assert _clean_answer("", "k") == "未检索到答案"
+    assert _clean_answer("", "k") == "无法确定"
+
+
+def test_clean_answer_joins_multiline_into_one_line():
+    assert _clean_answer("2023年9月24日\n8:52 MDT\nUtah Test and Training Range", "k") == (
+        "2023年9月24日，8:52 MDT，Utah Test and Training Range"
+    )
+
+
+def test_clean_answer_strips_markdown_emphasis():
+    assert _clean_answer("**R** 与 `q`", "k") == "R 与 q"
 
 
 def test_clean_answer_strips_answer_prefix():
@@ -244,3 +254,27 @@ def test_image_fallback_retries_without_images():
     turn = provider.chat(messages)
     assert turn.content == "42"
     assert isinstance(seen[0], list) and seen[1] == "题目"
+
+
+def test_clean_answer_drops_urls_and_dangling_source_paren():
+    raw = "2024年，1714，《周礼·考工记》（来源：https://whc.unesco.org/en/list/1714/）"
+    assert _clean_answer(raw, "k") == "2024年，1714，《周礼·考工记》"
+    assert _clean_answer("答案见 https://example.com/x", "k") == "答案见"
+
+
+def test_tool_markup_is_treated_as_invalid_answer():
+    from dsh.harness import _looks_like_tool_markup
+
+    assert _looks_like_tool_markup('<｜tool_calls>，<｜invoke name="web_fetch">')
+    assert _looks_like_tool_markup('invoke name="web_fetch" parameter name="url"')
+    # 正常答案里出现英文单词不算
+    assert not _looks_like_tool_markup("2023年9月24日，8:52 MDT，Utah Test and Training Range")
+    # 程序自己的兜底话术也不能当成答案交上去
+    assert _looks_like_tool_markup("已达到 4 步工具调用上限，且模型没有给出收尾回答")
+
+
+def test_clean_answer_drops_trailing_source_label():
+    assert _clean_answer("2024年，1714，《周礼·考工记》，来源链接：", "k") == "2024年，1714，《周礼·考工记》"
+    assert _clean_answer("2023年9月24日，8:52 MDT，Utah Test and Training Range，参考", "k") == (
+        "2023年9月24日，8:52 MDT，Utah Test and Training Range"
+    )

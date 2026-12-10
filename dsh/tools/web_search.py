@@ -1,23 +1,27 @@
 """web_search：不依赖任何搜索 API，直接抓 HTML 结果页再解析。
 
 通道（按 auto 顺序降级）：
-  1. 搜狗（www.sogou.com/web）—— 中文长查询相关度最好，返回真实 URL 或轻量 /link 跳转；
-  2. 360 搜索（www.so.com/s）—— 结构规整，对非登录请求相对宽容；
-  3. Bing（www.bing.com/search）—— 英文查询覆盖好；注意 cn.bing.com 会「简化」中文长查询；
-  4. DuckDuckGo HTML / Lite —— 干净稳定，但国内需代理。
+  0. 头条搜索（so.toutiao.com）—— 服务端直出 HTML，国内机房可直连，摘要质量最好；
+  1. 搜狗（www.sogou.com/web）—— 中文长查询相关度好，但机房 IP 常触发人机验证；
+  2. 360 搜索（www.so.com/s）—— 结构规整，同样可能被验证码拦截；
+  3. Bing（www.bing.com/search）—— 英文覆盖好；无 Cookie 时常只回站点首页这类泛结果；
+  4. DuckDuckGo HTML / Lite —— 干净稳定，但国内多数网络连不通（务必短超时、少重试）。
 
 为什么不用官方 API：本项目的目标是练「发请求 → 处理编码 → 解析 DOM → 清洗链接」
 这套爬虫基本功，同时保证老师拿到代码、不配任何 key 也能复现。
 
 实测结论（写进 README 也是加分项）：
   - 百度（www.baidu.com/s）连续请求两次就返回「百度安全验证」，本题不采用；
-  - Bing 中国站对无 Cookie 的请求只取首个关键词出结果，只能作为英文兜底；
-  - 搜狗与 360 在无 Cookie、正常频率下能稳定返回与完整查询相关的结果。
+  - 搜狗 / 360 在住宅网络可用，在评测机房的 IP 上会稳定返回验证码；
+  - DuckDuckGo 在无代理环境下直接超时，重试 3 次能白烧 50 秒，必须短超时；
+  - 头条搜索的 HTML 里结果与摘要是服务端渲染的，解析稳定，故作为首选。
 """
 
 from __future__ import annotations
 
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from html import unescape
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
@@ -28,6 +32,7 @@ from ..config import Settings
 from .base import Tool, ToolError
 from .net import build_session, decode_bytes, http_get
 
+TOUTIAO_ENDPOINT = "https://so.toutiao.com/search"
 SOGOU_ENDPOINT = "https://www.sogou.com/web"
 SO360_ENDPOINT = "https://www.so.com/s"
 BING_ENDPOINT = "https://www.bing.com/search"
@@ -36,6 +41,10 @@ DDG_LITE_ENDPOINT = "https://lite.duckduckgo.com/lite/"
 
 SNIPPET_LIMIT = 320
 TITLE_LIMIT = 180
+
+# 单次 search 调用的总时间上限（秒）：超过就带着已有通道的结果返回，
+# 不再逐个降级。评测单题只有 180 秒，一次搜索吃掉一半就没法玩了。
+SEARCH_BUDGET_SECONDS = float(os.getenv("DSH_SEARCH_BUDGET", "14"))
 
 # 结果里的内部跳转/广告域名（/link 前缀的跳转除外，那是正常结果）
 _BLOCKED_HOSTS = (
@@ -163,6 +172,62 @@ def parse_so360_html(html: str) -> list[SearchResult]:
             )
         )
     return _dedupe(results)
+
+
+def parse_toutiao_html(html: str) -> list[SearchResult]:
+    """头条搜索：每张结果卡是一个 href 含 /search/jump 的链接，卡片文字 = 标题 + 摘要。
+
+    标题本身也在卡片里，用换行/句读切成「标题 / 摘要」。链接里的 url 参数
+    （或 zlink 页的 h5_url）就是真实目标地址，web_fetch 能顺着抓。
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    merged: dict[str, SearchResult] = {}
+
+    for link in soup.select('a[href*="/search/jump"]'):
+        text = _node_text(link)
+        if len(text) < 8:
+            continue
+        url = _toutiao_target(link.get("href") or "")
+        if not url:
+            continue
+        key = url.split("?")[0]
+        title, snippet = _split_title(text)
+
+        # 同一篇文章常出现「标题卡 + 摘要卡」两次：标题取先出现的，
+        # 摘要取更长的那条，避免把整段摘要当成标题。
+        current = merged.get(key)
+        if current is None:
+            merged[key] = SearchResult(title=title, url=url, snippet=snippet, engine="toutiao")
+            continue
+        if len(snippet) > len(current.snippet):
+            current.snippet = snippet
+
+    results = [item for item in merged.values() if item.title]
+    return _dedupe(results)[:12]
+
+
+def _toutiao_target(href: str) -> str:
+    """头条结果链接里带 url=真实地址；zlink 页则再取一次 h5_url。"""
+    href = unescape(href)
+    if href.startswith("/"):
+        href = urljoin("https://so.toutiao.com", href)
+    query = parse_qs(urlparse(href).query)
+    target = unquote((query.get("url") or [""])[0])
+    if "h5_url=" in target:
+        inner = parse_qs(urlparse(target).query).get("h5_url") or [""]
+        target = inner[0]
+    return target if target.startswith("http") else ""
+
+
+def _split_title(text: str) -> tuple[str, str]:
+    """卡片文字拆成标题与摘要：第一个句号/问号/感叹号前是标题。"""
+    text = " ".join(text.split())
+    match = re.search(r"[。！？?!]", text)
+    if match and 12 <= match.start() <= TITLE_LIMIT:
+        return text[: match.start()].strip(), text[match.start() + 1 :].strip()
+    if len(text) > TITLE_LIMIT:
+        return text[:TITLE_LIMIT], text[TITLE_LIMIT:]
+    return text, ""
 
 
 def parse_bing_html(html: str) -> list[SearchResult]:
@@ -383,13 +448,29 @@ def _looks_blocked(html: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _fetch_sogou(query: str, session, settings: Settings) -> list[SearchResult]:
+def _fetch_toutiao(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
+    resp = http_get(
+        session,
+        TOUTIAO_ENDPOINT,
+        params={"keyword": query, "pd": "synthesis", "source": "search_tab"},
+        headers={"Referer": "https://so.toutiao.com/"},
+        timeout=settings.timeout,
+        retries=1,
+        deadline=deadline,
+    )
+    html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
+    return parse_toutiao_html(html)
+
+
+def _fetch_sogou(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
     resp = http_get(
         session,
         SOGOU_ENDPOINT,
         params={"query": query},
         headers={"Referer": "https://www.sogou.com/"},
         timeout=settings.timeout,
+        retries=1,
+        deadline=deadline,
     )
     html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
     if _looks_blocked(html):
@@ -397,13 +478,15 @@ def _fetch_sogou(query: str, session, settings: Settings) -> list[SearchResult]:
     return parse_sogou_html(html)
 
 
-def _fetch_so360(query: str, session, settings: Settings) -> list[SearchResult]:
+def _fetch_so360(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
     resp = http_get(
         session,
         SO360_ENDPOINT,
         params={"q": query},
         headers={"Referer": "https://www.so.com/"},
         timeout=settings.timeout,
+        retries=1,
+        deadline=deadline,
     )
     html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
     if _looks_blocked(html):
@@ -411,25 +494,29 @@ def _fetch_so360(query: str, session, settings: Settings) -> list[SearchResult]:
     return parse_so360_html(html)
 
 
-def _fetch_bing(query: str, session, settings: Settings) -> list[SearchResult]:
+def _fetch_bing(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
     resp = http_get(
         session,
         BING_ENDPOINT,
         params={"q": query, "count": "10"},
         headers={"Referer": "https://www.bing.com/"},
         timeout=settings.timeout,
+        retries=1,
+        deadline=deadline,
     )
     html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
     return parse_bing_html(html)
 
 
-def _fetch_ddg_html(query: str, session, settings: Settings) -> list[SearchResult]:
+def _fetch_ddg_html(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
     resp = http_get(
         session,
         DDG_HTML_ENDPOINT,
         params={"q": query, "kl": "wt-wt"},
         headers={"Referer": "https://duckduckgo.com/"},
         timeout=settings.timeout,
+        retries=1,  # 连不通时重试只会烧时间，交给下一档
+        deadline=deadline,
     )
     html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
     if _looks_blocked(html):
@@ -437,18 +524,21 @@ def _fetch_ddg_html(query: str, session, settings: Settings) -> list[SearchResul
     return parse_ddg_html(html)
 
 
-def _fetch_ddg_lite(query: str, session, settings: Settings) -> list[SearchResult]:
+def _fetch_ddg_lite(query: str, session, settings: Settings, deadline: float | None = None) -> list[SearchResult]:
     resp = http_get(
         session,
         DDG_LITE_ENDPOINT,
         params={"q": query, "kl": "wt-wt"},
         timeout=settings.timeout,
+        retries=1,
+        deadline=deadline,
     )
     html = decode_bytes(resp.content, resp.headers.get("Content-Type", ""))
     return parse_ddg_lite(html)
 
 
 _CHANNELS = {
+    "toutiao": _fetch_toutiao,
     "sogou": _fetch_sogou,
     "360": _fetch_so360,
     "bing": _fetch_bing,
@@ -458,8 +548,9 @@ _CHANNELS = {
 
 # 每档计划都是一条降级链：前面的挡住了就换下一个
 _PLANS = {
-    "auto": ["sogou", "360", "bing", "duckduckgo", "duckduckgo-lite"],
-    "cn": ["sogou", "360"],
+    "auto": ["toutiao", "bing", "360", "sogou", "duckduckgo", "duckduckgo-lite"],
+    "cn": ["toutiao", "360", "sogou"],
+    "toutiao": ["toutiao"],
     "sogou": ["sogou"],
     "360": ["360"],
     "bing": ["bing"],
@@ -489,10 +580,14 @@ def search(
     max_results = max(1, min(int(max_results or 5), 10))
     session = build_session(settings)
     notes: list[str] = []
+    deadline = time.monotonic() + SEARCH_BUDGET_SECONDS
 
     for channel in _PLANS[engine]:
+        if time.monotonic() >= deadline - 1.0:
+            notes.append("已达搜索时间上限，未继续降级")
+            break
         try:
-            results = _CHANNELS[channel](query, session, settings)
+            results = _CHANNELS[channel](query, session, settings, deadline)
         except ToolError as exc:
             notes.append(f"{channel} 失败：{exc}")
             continue
@@ -523,7 +618,7 @@ def build_web_search_tool(settings: Settings) -> Tool:
         description=(
             "用关键词搜索公开网页，返回若干条「标题 + 链接 + 摘要」。"
             "适合在不知道具体网址时先定位信息源；拿到链接后再用 web_fetch 读正文。"
-            "中文查询走搜狗/360，英文或找官网走 bing，auto 会自动降级。"
+            "默认 auto（头条→Bing→360→搜狗 自动降级），国内网络下头条最稳。"
         ),
         parameters={
             "type": "object",
@@ -539,8 +634,8 @@ def build_web_search_tool(settings: Settings) -> Tool:
                 },
                 "engine": {
                     "type": "string",
-                    "description": "auto（默认，搜狗→360→bing→ddg 自动降级）/ cn / sogou / 360 / bing / ddg",
-                    "enum": ["auto", "cn", "sogou", "360", "bing", "ddg"],
+                    "description": "auto（默认，头条→bing→360→搜狗 自动降级）/ toutiao / cn / sogou / 360 / bing / ddg",
+                    "enum": ["auto", "toutiao", "cn", "sogou", "360", "bing", "ddg"],
                     "default": "auto",
                 },
             },

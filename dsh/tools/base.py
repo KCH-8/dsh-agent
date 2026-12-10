@@ -6,10 +6,51 @@ Agent 只通过 registry 访问工具，从而做到「加工具不改 agent」�
 
 from __future__ import annotations
 
+import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 Handler = Callable[..., tuple[str, dict[str, Any]]]
+
+
+def tool_timeout_seconds() -> float:
+    """单次工具调用的硬上限（秒），0 表示不限制。
+
+    评测环境里 DNS 卡住或站点不响应时，requests 的 timeout 管不到解析阶段，
+    一次调用能把整题预算吃光。给每个工具套一个看门狗，超时就当失败返回，
+    agent 至少还能拿已有观测作答。
+    """
+    raw = os.getenv("DSH_TOOL_TIMEOUT", "0").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 0.0
+
+
+def _run_watched(func: Callable[[], tuple[str, dict[str, Any]]], seconds: float) -> tuple[str, dict[str, Any]]:
+    """在守护线程里跑 func，超过 seconds 就放弃等待。
+
+    用守护线程而不是 ThreadPoolExecutor：后者会在解释器退出时 join，
+    恰好会被我们想甩掉的那个卡死请求拖住。
+    """
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = func()
+        except BaseException as exc:  # noqa: BLE001 原样交给调用方包装
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, name="tool-watchdog", daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+
+    if worker.is_alive():
+        raise ToolError(f"工具执行超过 {seconds:.0f} 秒，已放弃（时间预算优先）")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 class ToolError(RuntimeError):
@@ -69,7 +110,11 @@ class Tool:
             return ToolResult(content=f"工具 `{self.name}` 参数错误：{error}", ok=False)
 
         try:
-            content, meta = self.handler(**prepared)
+            limit = tool_timeout_seconds()
+            if limit > 0:
+                content, meta = _run_watched(lambda: self.handler(**prepared), limit)
+            else:
+                content, meta = self.handler(**prepared)
         except ToolError as exc:
             return ToolResult(content=f"工具 `{self.name}` 执行失败：{exc}", ok=False)
         except TypeError as exc:  # handler 签名与 schema 不一致，属于开发期错误
